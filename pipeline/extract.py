@@ -64,7 +64,7 @@ def fetch_all_pages():
     pages_fetched = 0
 
     while url and pages_fetched < MAX_PAGES:
-        response = requests.get(url)
+        response = requests.get(url, timeout=30)
         response.raise_for_status()
         payload = response.json()
         all_postings.extend(payload["data"])
