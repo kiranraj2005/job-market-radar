@@ -19,8 +19,10 @@ CREATE TABLE jobs (
   employment_type    TEXT,
   career_changer_ok  BOOLEAN,
   is_temp_agency     BOOLEAN,
-  content_hash       TEXT
+  content_hash       TEXT,
+  dedupe_key         TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_jobs_dedupe_key ON jobs (dedupe_key);
 
 CREATE TABLE skills (
   skill_id    SERIAL PRIMARY KEY,

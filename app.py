@@ -16,7 +16,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from pipeline.browse import list_jobs, distinct_role_types
+from pipeline.browse import list_jobs, distinct_role_types, duplicate_stats
 from pipeline.analyze import analyze_cv
 from pipeline.trends import get_trend_history
 
@@ -48,7 +48,15 @@ def render_browse_jobs():
     )
 
     st.subheader("Browse postings")
-    st.caption(f"{len(jobs)} posting(s) match the current filters.")
+    st.caption(f"{len(jobs)} posting(s) match the current filters (duplicates already collapsed).")
+
+    stats = duplicate_stats()
+    if stats["extra_rows"]:
+        by_source = ", ".join(f"{src}: {count}" for src, count in sorted(stats["by_source"].items()))
+        st.caption(
+            f"🔎 {stats['extra_rows']} duplicate posting(s) found across the full dataset "
+            f"({stats['duplicate_groups']} group(s)) — {by_source}."
+        )
 
     if not jobs:
         st.info("No postings match these filters. Try loosening them.")

@@ -193,3 +193,98 @@ def looks_entry_level(title):
     t = title.lower()
     return any(keyword in t for keyword in _ENTRY_LEVEL_KEYWORDS)
 
+
+_DEDUPE_TITLE_TAG_RE = re.compile(r"\(\s*[mwdf](?:\s*/\s*[mwdf]){1,3}\s*\)", re.IGNORECASE)
+_DEDUPE_NON_ALNUM_RE = re.compile(r"[^a-z0-9äöüß\s]")
+_DEDUPE_MULTI_SPACE_RE = re.compile(r"\s+")
+
+_DEDUPE_COMPANY_LEGAL_SUFFIXES = {
+    "gmbh", "ag", "se", "kg", "co", "mbh", "ug", "inc", "ltd",
+}
+
+# arbeitnow uses the English exonym for a handful of well-known German
+# cities (Munich, Cologne, Nuremberg); BA always uses the German name.
+# Only cities with a genuinely DIFFERENT English name need an entry here -
+# e.g. Osnabrück has no English exonym, so arbeitnow already gives
+# "osnabrück" and no mapping is needed for that pair to match.
+_DEDUPE_CITY_EN_TO_DE = {
+    "munich": "münchen",
+    "cologne": "köln",
+    "nuremberg": "nürnberg",
+    "hanover": "hannover",
+    "dusseldorf": "düsseldorf",
+    "duesseldorf": "düsseldorf",
+    "muenster": "münster",
+    "brunswick": "braunschweig",
+}
+
+
+def _normalize_title_for_dedupe(title):
+    """
+    Strip the "(m/w/d)"-style gender tag (any order/combination of
+    m/w/d/f - "(m/w/d)", "(w/m/d)", "(m/f/d)" all match) and all
+    punctuation, so "Senior DevOps Engineer (m/w/d)" and "Senior DevOps
+    Engineer" collapse to the same normalized title.
+    """
+    if not title:
+        return ""
+    t = _DEDUPE_TITLE_TAG_RE.sub(" ", title.lower())
+    t = _DEDUPE_NON_ALNUM_RE.sub(" ", t)
+    return _DEDUPE_MULTI_SPACE_RE.sub(" ", t).strip()
+
+
+def _normalize_company_for_dedupe(company):
+    """
+    Drop common German/English legal-form suffixes (GmbH, AG, SE, KG,
+    Co, mbH, UG, Inc, Ltd) as whole tokens, so "Catapult Sports GmbH"
+    matches "Catapult Sports", and "Liebherr-MCCtec GmbH & Co KG"
+    collapses to "liebherr mcctec" (the hyphen becomes a space too, by
+    the same punctuation strip used for titles).
+    """
+    if not company:
+        return ""
+    c = _DEDUPE_NON_ALNUM_RE.sub(" ", company.lower())
+    tokens = [tok for tok in c.split() if tok not in _DEDUPE_COMPANY_LEGAL_SUFFIXES]
+    return " ".join(tokens)
+
+
+def _normalize_city_for_dedupe(city):
+    """
+    arbeitnow's city field is the city plus the English region/country
+    name run together with no reliable separator ("munich bavaria",
+    "cologne north rhine westphalia germany"); BA's is just the plain
+    German city name ("München", "Osnabrück"). Take the part before the
+    first comma if there is one, lowercase it, map the FIRST word
+    through the EN->DE alias table, then keep only that first word -
+    this drops the state/country noise and also collapses a multi-word
+    German city like "Frankfurt am Main" down to "frankfurt".
+    """
+    if not city:
+        return ""
+    before_comma = city.split(",")[0]
+    c = _DEDUPE_NON_ALNUM_RE.sub(" ", before_comma.lower())
+    words = _DEDUPE_MULTI_SPACE_RE.sub(" ", c).strip().split()
+    if not words:
+        return ""
+    return _DEDUPE_CITY_EN_TO_DE.get(words[0], words[0])
+
+
+def dedupe_key(title, company, city):
+    """
+    A key that two postings for the SAME real job should share, whether
+    they come from different sources (arbeitnow vs. BA) or get
+    re-posted under a new job_id by the same source. Built from
+    normalized title + company + city (see the three helpers above) -
+    deliberately coarse, meant to catch the Hager Osnabrück "Energy Data
+    Engineer" / Liebherr Ochsenhausen "Data Engineer" style pairs and
+    arbeitnow reposts, not to be a perfect fuzzy matcher. A false
+    positive (two genuinely different roles colliding) is far costlier
+    here than a missed true duplicate, so every normalization step only
+    removes noise already known to differ between sources/reposts -
+    nothing more aggressive (no truncation, no token-set/fuzzy match).
+    """
+    return "|".join([
+        _normalize_title_for_dedupe(title),
+        _normalize_company_for_dedupe(company),
+        _normalize_city_for_dedupe(city),
+    ])

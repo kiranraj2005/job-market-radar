@@ -1,5 +1,5 @@
 from pipeline.db import get_connection
-from pipeline.transform import clean_description, extract_skills, extract_min_years, looks_entry_level
+from pipeline.transform import clean_description, extract_skills, extract_min_years, looks_entry_level, dedupe_key
 from pipeline.entry_level import judge_seniority
 
 
@@ -31,14 +31,19 @@ def upsert_job(cur, job):
     Insert or update one posting. Works for every source: fields that only
     some sources provide (changed_at, employment_type, ...) come in via
     job.get(), so an arbeitnow posting simply stores NULL for them.
+
+    dedupe_key is computed by the caller (load_jobs, below) from the
+    FINAL title/company/city - not recomputed here - so this function
+    stays a pure "write what I was given" upsert, same as every other
+    field.
     """
     cur.execute(
         """
         INSERT INTO jobs (job_id, title, company, city, remote, role_type, posting_url, posted_at,
                           description, min_years_required, experience_mismatch,
                           source, changed_at, employment_type, career_changer_ok, is_temp_agency,
-                          fetched_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp())
+                          dedupe_key, fetched_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp())
         ON CONFLICT (job_id) DO UPDATE SET
             title = EXCLUDED.title,
             company = EXCLUDED.company,
@@ -55,6 +60,7 @@ def upsert_job(cur, job):
             employment_type = EXCLUDED.employment_type,
             career_changer_ok = EXCLUDED.career_changer_ok,
             is_temp_agency = EXCLUDED.is_temp_agency,
+            dedupe_key = EXCLUDED.dedupe_key,
             fetched_at = clock_timestamp()
         """,
         (
@@ -62,7 +68,7 @@ def upsert_job(cur, job):
             job["remote"], job["role_type"], job["posting_url"], job["posted_at"], job["description"],
             job["min_years_required"], job["experience_mismatch"],
             job.get("source", "arbeitnow"), job.get("changed_at"), job.get("employment_type"),
-            job.get("career_changer_ok"), job.get("is_temp_agency"),
+            job.get("career_changer_ok"), job.get("is_temp_agency"), job["dedupe_key"],
         ),
     )
 
@@ -143,6 +149,7 @@ def load_jobs(jobs, llm_budget=5):
             llm_used += used_llm
             job["min_years_required"] = min_years
             job["experience_mismatch"] = mismatch
+            job["dedupe_key"] = dedupe_key(job["title"], job["company"], job["city"])
             upsert_job(cur, job)
             skills = extract_skills(cleaned)
             skill_ids = [upsert_skill(cur, name) for name in skills]

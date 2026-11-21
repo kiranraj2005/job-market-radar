@@ -152,3 +152,87 @@ def test_extract_min_years_real_postings(text, expected):
 ])
 def test_extract_min_years_overall_requirement_first(text, expected):
     assert extract_min_years(text) == expected
+
+from pipeline.transform import dedupe_key
+
+
+def test_dedupe_key_strips_gender_tag_and_matches_without_it():
+    with_tag = dedupe_key("Senior DevOps Engineer (m/w/d)", "Catapult Sports", "Berlin")
+    without_tag = dedupe_key("Senior DevOps Engineer", "Catapult Sports", "Berlin")
+    assert with_tag == without_tag
+
+
+def test_dedupe_key_gender_tag_any_order():
+    assert dedupe_key("Role (w/m/d)", "Co", "Berlin") == dedupe_key("Role (m/w/d)", "Co", "Berlin")
+
+
+def test_dedupe_key_strips_company_legal_suffix():
+    assert dedupe_key("Data Engineer", "Hager GmbH", "Osnabrück") == dedupe_key("Data Engineer", "Hager", "Osnabrück")
+
+
+def test_dedupe_key_strips_compound_legal_suffix():
+    assert (
+        dedupe_key("Data Engineer", "Liebherr-MCCtec GmbH & Co KG", "Ochsenhausen")
+        == dedupe_key("Data Engineer", "Liebherr MCCtec", "Ochsenhausen")
+    )
+
+
+def test_dedupe_key_city_alias_munich():
+    assert dedupe_key("Data Engineer", "SKDSE", "munich bavaria") == dedupe_key("Data Engineer", "SKDSE", "München")
+
+
+def test_dedupe_key_city_alias_cologne():
+    assert (
+        dedupe_key("Data Engineer", "Co", "cologne north rhine westphalia germany")
+        == dedupe_key("Data Engineer", "Co", "Köln")
+    )
+
+
+def test_dedupe_key_city_alias_nuremberg():
+    assert dedupe_key("Role", "think about it", "nuremberg bavaria") == dedupe_key("Role", "think about it", "Nürnberg")
+
+
+def test_dedupe_key_city_multiword_german_collapses_to_first_word():
+    assert (
+        dedupe_key("Data Engineer", "Co", "Frankfurt am Main")
+        == dedupe_key("Data Engineer", "Co", "Frankfurt")
+    )
+
+
+def test_dedupe_key_city_no_exonym_needed():
+    # Osnabrück has no distinct English name, so no alias entry is needed
+    # for arbeitnow's "osnabrück lower saxony germany" to match BA's plain "Osnabrück".
+    assert (
+        dedupe_key("Energy Data Engineer", "Hager", "osnabrück lower saxony germany")
+        == dedupe_key("Energy Data Engineer", "Hager", "Osnabrück")
+    )
+
+
+def test_dedupe_key_the_hager_case_shape():
+    # The actual pair that prompted this feature: arbeitnow-style vs. BA-style
+    # title/city formatting for the same real posting. Company field is left
+    # identical here deliberately - I don't have the real raw company string
+    # from each source for this specific pair, and dedupe_key is intentionally
+    # NOT designed to bridge a genuine wording difference like "Hager" vs.
+    # "Hager Group" (that's a real word, not formatting noise, and bridging it
+    # would mean moving toward fuzzy company matching - a false-positive risk
+    # I deliberately kept out of this design). Worth checking the real
+    # extractor output for this pair before assuming it'll actually match.
+    arbeitnow_style = dedupe_key("Energy Data Engineer (m/w/d)", "Hager", "osnabrück lower saxony germany")
+    ba_style = dedupe_key("Energy Data Engineer", "Hager", "Osnabrück")
+    assert arbeitnow_style == ba_style
+
+
+def test_dedupe_key_the_liebherr_case_full_pair():
+    direct = dedupe_key("Data Engineer – Data & Analytics", "Liebherr-Werk Ochsenhausen GmbH", "Ochsenhausen")
+    partner_board = dedupe_key("Data Engineer – Data & Analytics", "Liebherr-Werk Ochsenhausen", "Ochsenhausen")
+    assert direct == partner_board
+
+
+def test_dedupe_key_different_roles_do_not_collide():
+    assert dedupe_key("Data Engineer", "Hager", "Osnabrück") != dedupe_key("Data Scientist", "Hager", "Osnabrück")
+
+
+def test_dedupe_key_blank_fields():
+    assert dedupe_key("", "", "") == "||"
+    assert dedupe_key(None, None, None) == "||"
