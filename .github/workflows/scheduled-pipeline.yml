@@ -27,6 +27,7 @@ jobs:
       - name: Run pipeline (extract, load, snapshot)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python3 run_pipeline.py
 
       - name: Embed any new postings

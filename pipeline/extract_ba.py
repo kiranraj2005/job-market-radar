@@ -71,15 +71,33 @@ STUDENT_PATTERN = re.compile(
 # ---------------------------------------------------------------- helpers
 
 def get_json(session, url, params=None):
-    """GET with a polite delay and a simple retry on rate limits or server errors."""
+    """
+    GET with a polite delay and a simple retry on rate limits, server
+    errors, AND a dropped connection (requests.RequestException) - under
+    the sustained request volume a big backfill makes, BA's API
+    sometimes closes the connection outright with no HTTP response at
+    all (RemoteDisconnected) rather than returning a 429/5xx. That's a
+    connection-level failure, not a status code, so it has to be caught
+    separately from the status-code check below - a bare try/except
+    around the status-code branch alone would miss it entirely and crash
+    the whole run.
+    """
+    last_error = None
     for attempt in range(3):
-        response = session.get(url, params=params, timeout=30)
+        try:
+            response = session.get(url, params=params, timeout=30)
+        except requests.RequestException as e:
+            last_error = e
+            time.sleep(5 * (attempt + 1))
+            continue
         if response.status_code in (429, 500, 502, 503, 504):
             time.sleep(5 * (attempt + 1))
             continue
         response.raise_for_status()
         time.sleep(DELAY_SECONDS)
         return response.json()
+    if last_error is not None:
+        raise last_error
     response.raise_for_status()
     return response.json()
 
@@ -187,7 +205,16 @@ def extract(days=7, max_details=300, known=None):
     # 1. Search every term and dedupe by reference number
     candidates = {}
     for term in SEARCH_TERMS:
-        hits, total = search_term(session, term, days)
+        try:
+            hits, total = search_term(session, term, days)
+        except requests.RequestException as e:
+            # A search term failing outright (connection dropped through all of
+            # get_json's own retries) shouldn't cost the whole run - skip just
+            # this term and keep going with the rest, same philosophy as
+            # detail_failed below for one posting's detail fetch.
+            print(f"Search for {term!r} failed, skipping this term this run: {e}")
+            per_term[term] = 0
+            continue
         per_term[term] = total
         stats["search_hits"] += len(hits)
         for hit in hits:
@@ -231,8 +258,12 @@ def extract(days=7, max_details=300, known=None):
         encoded = base64.b64encode(ref.encode()).decode()
         try:
             detail = get_json(session, DETAIL_URL.format(encoded))
-        except requests.HTTPError:
-            stats["detail_failed"] += 1      # e.g. posting removed between search and detail
+        except requests.RequestException:
+            # Covers an HTTP error status (e.g. posting removed between search
+            # and detail -> 404) AND a dropped connection that survived
+            # get_json's own retries - RequestException is the base class for
+            # both, so one failed posting never takes down the whole run.
+            stats["detail_failed"] += 1
             continue
         stats["details_fetched"] += 1
 

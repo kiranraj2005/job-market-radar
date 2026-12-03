@@ -1,3 +1,5 @@
+import psycopg2
+
 from pipeline.db import get_connection
 from pipeline.transform import clean_description, extract_skills, extract_min_years, looks_entry_level, dedupe_key
 from pipeline.entry_level import judge_seniority
@@ -127,12 +129,33 @@ def resolve_experience(title, cleaned_description, allow_llm=True):
     return min_years, experience_mismatch, used_llm
 
 
+def _upsert_and_link(cur, job, cleaned):
+    """The three DB writes for one job, factored out so load_jobs can replay
+    them on a fresh connection after a reconnect, without duplicating them."""
+    upsert_job(cur, job)
+    skills = extract_skills(cleaned)
+    skill_ids = [upsert_skill(cur, name) for name in skills]
+    link_job_skills(cur, job["job_id"], skill_ids)
+
+
 def load_jobs(jobs, llm_budget=5):
     """
     Load postings from any source. llm_budget caps the Gemini (Layer 2)
     calls per run: the free tier allows about 20 requests a day per model,
     and the app's CV gap analysis needs some of them too. Postings past the
     budget keep min_years = None (unknown), as if the call had failed.
+
+    Reconnects automatically if the DB connection itself drops mid-run.
+    Seen for real on a big BA backfill: Neon's serverless compute closed
+    an idle connection during the minutes-long retry/backoff for a 503
+    "Gemini overloaded" response, well before all jobs were processed.
+    That's a connection-level failure (psycopg2.OperationalError /
+    InterfaceError), not a problem with this job's data - calling
+    conn.rollback() on an already-dead connection itself raises
+    InterfaceError, which is exactly what took down the whole run before
+    this fix. Handled separately from a per-row application error: get a
+    fresh connection and retry this one job once on it, then carry on,
+    instead of abandoning every job still left in the run.
     """
     conn = get_connection()
     cur = conn.cursor()
@@ -150,12 +173,25 @@ def load_jobs(jobs, llm_budget=5):
             job["min_years_required"] = min_years
             job["experience_mismatch"] = mismatch
             job["dedupe_key"] = dedupe_key(job["title"], job["company"], job["city"])
-            upsert_job(cur, job)
-            skills = extract_skills(cleaned)
-            skill_ids = [upsert_skill(cur, name) for name in skills]
-            link_job_skills(cur, job["job_id"], skill_ids)
+            _upsert_and_link(cur, job, cleaned)
             conn.commit()
             loaded += 1
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+            print(f"DB connection dropped, reconnecting: {e}")
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = get_connection()
+            cur = conn.cursor()
+            try:
+                _upsert_and_link(cur, job, job["description"])
+                conn.commit()
+                loaded += 1
+            except Exception as retry_error:
+                conn.rollback()
+                print(f"Skipped job {job.get('job_id')} after reconnect: {retry_error}")
+                skipped += 1
         except Exception as e:
             conn.rollback()
             print(f"Skipped job {job.get('job_id')}: {e}")
